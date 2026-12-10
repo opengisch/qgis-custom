@@ -20,6 +20,6 @@ branch = "custom-commit-error-handler"
 repo = "3nids/QGIS"
 branch = "label-rotation"
 
-# [oapif] fix list cache for non-string lists and type arrays correctly
 [[merge]]
-pr = 68429
+repo = "3nids/QGIS"
+branch = "odmav-oapif-etag"
