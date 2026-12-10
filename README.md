@@ -85,7 +85,11 @@ A push while a build runs does not cancel it: the new build waits, and starts fr
 The Windows build follows `windows-qt6.yml` of qgis/QGIS. The head of [`build.yml`](.github/workflows/build.yml) names
 the upstream commit it follows. When upstream changes its steps or its flags, copy the change.
 
-The dependencies come from the vcpkg binary cache of qgis/QGIS. ccache keeps the objects that are already compiled.
+The dependencies come from the SDK `qgis-sdk-x64-windows` that `windows-qt6.yml` uploads: that of its last successful
+build of master with the same `vcpkg/`. vcpkg builds nothing. The binary cache of qgis/QGIS is not used: its ABI
+hashes depend on the runner, which is not ours. A version whose entries change `vcpkg/` finds no SDK, and its Windows
+build fails. After master changes `vcpkg/`, it fails too, until upstream has built master with it successfully.
+ccache keeps the objects that are already compiled.
 The first build, or a build after a big jump of master, can take longer than the 6 h limit of a job. The build step
 stops at 5 h 30, and the cache is saved. Click "Re-run failed jobs": the run builds the same commit, and continues
 where it stopped.

@@ -1,7 +1,8 @@
 # Composes the versions of versions/ and builds them for Windows and as a Docker image.
 # A pull request checks that every version composes. A push to main, or a run by hand (Actions → build → Run
 # workflow), also pushes each version to opengisch/QGIS and builds it; the workflow release publishes such a build.
-# The job windows mirrors .github/workflows/windows-qt6.yml of qgis/QGIS at 19a6ceae62d32d255f480821f60b2701ed236c73.
+# The job windows mirrors .github/workflows/windows-qt6.yml of qgis/QGIS at 19a6ceae62d32d255f480821f60b2701ed236c73,
+# with the dependencies of the SDK that job uploads in place of vcpkg.
 name: build
 
 on:
@@ -180,7 +181,6 @@ jobs:
     runs-on: windows-2022
     permissions:
       contents: read
-      packages: read
     steps:
       - name: 🐣 Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -189,6 +189,29 @@ jobs:
           ref: ${{ fromJSON(needs.compose.outputs.shas)[matrix.version] }}
           fetch-depth: 2
           persist-credentials: false
+
+      - name: 📦 Download the SDK of qgis/QGIS
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The dependencies as exported by the last successful build of master with the same vcpkg/. Its binary
+          # cache is no use here: its ABI hashes depend on the runner, and upstream's runner is not ours.
+          tree=$(git rev-parse HEAD:vcpkg)
+          for run in $(gh run list -R qgis/QGIS -w windows-qt6.yml -b master -e push -s success -L 50 \
+                         --json databaseId,headSha --jq '.[] | "\(.databaseId)/\(.headSha)"'); do
+            if [ "$(gh api "repos/qgis/QGIS/git/trees/${run#*/}" --jq '.tree[] | select(.path == "vcpkg") | .sha')" = "$tree" ]; then
+              echo "SDK of https://github.com/qgis/QGIS/actions/runs/${run%/*}"
+              gh run download "${run%/*}" -R qgis/QGIS -n qgis-sdk-x64-windows -D /c/sdk-zip
+              7z x -bd -oC:/sdk "$(cygpath -m /c/sdk-zip/*.zip)" > /dev/null
+              rm -r /c/sdk-zip
+              toolchain=$(find /c/sdk -maxdepth 4 -path '*/scripts/buildsystems/vcpkg.cmake')
+              echo "SDK_PATH=$(cygpath -m "${toolchain%/scripts/buildsystems/vcpkg.cmake}")" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo "::error::No recent successful build of qgis/QGIS master has the vcpkg/ of this version ($tree)."
+          exit 1
 
       - name: 🔨 Uninstall system cmake
         shell: bash
@@ -202,9 +225,6 @@ jobs:
 
       - name: 🧽 Developer Command Prompt for Microsoft Visual C++
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 #v1
-
-      - name: 🎡 Setup vcpkg
-        uses: ./.github/actions/setup-vcpkg
 
       - name: 🦬 Setup flex/bison
         uses: robinraju/release-downloader@28fc21f50d76778e7023361aa1f863e717d3d56f #v1.13
@@ -226,14 +246,10 @@ jobs:
           # To make ccache work properly with precompiled headers
           ccache --set-config sloppiness=pch_defines,time_macros,include_file_mtime,include_file_ctime
 
-      - name: 🌋 Install dependencies and build
+      - name: 🌋 Build
         # Stops before the 6 h job limit, so the post step of ccache saves the cache: re-run the job to go on
         timeout-minutes: 330
         shell: bash
-        env:
-          X_VCPKG_ASSET_SOURCES: x-azurl,https://assetcache.open-vcpkg.org/assetcache,,read
-          # Reads the vcpkg binary cache of qgis/QGIS; its refusal of our uploads is only a warning
-          NUGET_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           BUILD_DIR=$( cygpath "${{ github.workspace }}/build" )
           SOURCE_DIR=$( cygpath "${{ github.workspace }}" )
@@ -242,7 +258,7 @@ jobs:
                 -B "${BUILD_DIR}" \
                 -G Ninja \
                 -D CMAKE_BUILD_TYPE=Release \
-                -D WITH_VCPKG=ON \
+                -D SDK_PATH="${SDK_PATH}" \
                 -D CREATE_ZIP=ON \
                 -D VCPKG_TARGET_TRIPLET=x64-windows-release \
                 -D VCPKG_HOST_TRIPLET=x64-windows-release \
@@ -256,10 +272,7 @@ jobs:
                 -D ENABLE_UNITY_BUILDS=OFF \
                 -D FLEX_EXECUTABLE="${SOURCE_DIR}/win_flex.exe" \
                 -D BISON_EXECUTABLE="${SOURCE_DIR}/win_bison.exe" \
-                -D WITH_QTWEBENGINE=OFF \
-                -D VCPKG_INSTALL_OPTIONS="--x-buildtrees-root=C:/src" \
-                -D "NUGET_USERNAME=${GITHUB_ACTOR}" \
-                -D "NUGET_TOKEN=${NUGET_TOKEN}"
+                -D WITH_QTWEBENGINE=OFF
 
           cmake --build "${BUILD_DIR}" --config Release
 
@@ -267,14 +280,6 @@ jobs:
         shell: bash
         run: |
           cmake --build "${{ github.workspace }}/build" --target bundle --config Release
-
-      - name: 📑 Upload dep build logs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
-        with:
-          name: build-logs-${{ matrix.version }}
-          path: |
-            C:/src/**/*.log
 
       - name: 📤 Upload bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
